@@ -1,0 +1,2228 @@
+
+--- DEWARIS_Architecture.docx ---
+🌊
+DEWARIS
+Disaster Early Warning & Response Intelligence System
+for India
+
+System Architecture & Design Document
+Version 1.0  |  Classification: CONFIDENTIAL  |  2025
+Production-Grade Design for Multi-Hazard Early Warning at National Scale
+
+Table of Contents
+
+
+
+1. Executive Summary
+
+DEWARIS is a production-grade, multi-hazard disaster prediction and response coordination platform designed for deployment at national scale in India. The system integrates real-time meteorological data ingestion, machine learning-based risk prediction, geo-spatial visualization, automated alert dispatch, and government decision support into a unified, modular architecture.
+
+Mission Statement
+Predict disaster risks 24–72 hours in advance and provide actionable, explainable intelligence to
+district-level authorities and state disaster management agencies — enabling faster, data-driven
+response decisions that measurably reduce loss of life and economic damage.
+
+1.1 System Scope
+Initial deployment covers two disaster types:
+Floods — riverine, flash, and urban flooding across 29 states
+Heatwaves — extreme temperature events aligned with IMD & NDMA definitions
+The architecture is explicitly designed for extensibility to cyclones, earthquakes, droughts, and landslides without architectural refactoring.
+
+1.2 Key Design Principles
+Principle
+Description
+Implementation
+Modularity
+Each service is independently deployable and replaceable
+Microservices on Kubernetes
+Observability
+Full system telemetry at all layers
+Prometheus + Grafana + MLflow
+Explainability
+Every prediction includes human-readable reasoning
+SHAP + plain-language templates
+Resilience
+No single point of failure for critical alert path
+Active-active multi-AZ deployment
+Compliance
+Data residency and SOP alignment with NDMA 2019
+AWS ap-south-1, audit logging
+Extensibility
+New disaster types without core redesign
+Plugin-based model registry
+
+2. System Architecture Overview
+
+2.1 Architecture Pattern
+DEWARIS follows a Medallion Lakehouse Architecture for data processing, combined with an Event-Driven Architecture for real-time alerting. The system is composed of six primary layers:
+
+Layer
+Name
+Primary Responsibility
+L1
+Data Sources Layer
+External APIs, satellite feeds, sensor networks, citizen reports
+L2
+Ingestion Layer (Bronze)
+Raw data capture, stream processing, initial validation
+L3
+Processing Layer (Silver)
+Cleaning, transformation, feature engineering, geo-enrichment
+L4
+Intelligence Layer (Gold)
+ML inference, risk scoring, compound risk aggregation
+L5
+Action Layer
+Alert dispatch, decision support, resource routing
+L6
+Presentation Layer
+Dashboards, APIs, mobile apps, UMANG integration
+
+2.2 Architecture Diagram
+┌──────────────────────────────────────────────────────────────────────────┐
+│                        DATA SOURCES LAYER (L1)                          │
+│  IMD Weather API  │  CWC River Data  │  ISRO Bhuvan  │  OpenMeteo      │
+│  Census India DB  │  OSM Geodata     │  NDMA Archive │  Citizen App    │
+└──────────────────────────────┬───────────────────────────────────────────┘
+                               │ Kafka Topics / REST Pull                   
+┌──────────────────────────────▼───────────────────────────────────────────┐
+│                    INGESTION LAYER — BRONZE (L2)                        │
+│          Apache Kafka Cluster  │  Apache Airflow DAGs                   │
+│          Real-time streams     │  Scheduled batch ETL                   │
+│          Schema Registry       │  Dead-letter queue handling             │
+└──────────────────────────────┬───────────────────────────────────────────┘
+                               │ S3/ADLS Raw Zone                           
+┌──────────────────────────────▼───────────────────────────────────────────┐
+│                  PROCESSING LAYER — SILVER (L3)                         │
+│      Apache Spark / Flink   │  Anomaly Detection  │  Feature Store      │
+│      Data validation        │  Imputation         │  Feast (offline+online)│
+│      Geo-enrichment         │  Time alignment     │  PostGIS operations │
+└──────────────────────────────┬───────────────────────────────────────────┘
+                               │ Feature Store Read                         
+┌──────────────────────────────▼───────────────────────────────────────────┐
+│                  INTELLIGENCE LAYER — GOLD (L4)                         │
+│   Flood Model (XGBoost+LSTM)  │  Heatwave Model  │  Compound Scorer    │
+│   SHAP Explainer              │  Uncertainty Q.  │  MLflow Registry    │
+│   Population Risk Overlay     │  Scenario Engine │  Drift Monitor      │
+└──────────┬────────────────────────────────────────┬──────────────────────┘
+           │                                        │                       
+┌──────────▼────────────┐              ┌───────────▼────────────────────────┐
+│   ALERT ENGINE        │              │   DECISION SUPPORT ENGINE          │
+│   Threshold manager   │              │   Resource routing optimizer       │
+│   Escalation logic    │              │   Evacuation path planner          │
+│   Multi-channel MQ    │              │   SOP auto-generator               │
+└──────────┬────────────┘              └────────────────────────────────────┘
+           │ Celery + Redis                                                  
+┌──────────▼────────────────────────────────────────────────────────────────┐
+│              COMMUNICATION ORCHESTRATION                                  │
+│   SMS (MSG91 DLT)  │  IVR (Twilio)  │  WhatsApp Business  │  Push       │
+│   UMANG API        │  Email SMTP    │  CAP-compliant XML  │  Sirens     │
+└──────────┬────────────────────────────────────────────────────────────────┘
+           │                                                                 
+┌──────────▼────────────────────────────────────────────────────────────────┐
+│                  PRESENTATION LAYER (L6)                                  │
+│  Authority Dashboard (React+Deck.gl)  │  Citizen Portal  │  Mobile App  │
+│  Streamlit Analyst UI                 │  FastAPI REST    │  WebSocket   │
+└───────────────────────────────────────────────────────────────────────────┘
+
+3. Data Sources & Ingestion
+
+3.1 Primary Data Sources
+Source
+Data Type
+Update Frequency
+Protocol
+IMD (India Met Dept)
+Temperature, rainfall, humidity, pressure, forecasts
+Every 3 hours
+REST API / FTP
+CWC (Central Water Commission)
+River discharge, water levels, dam gates
+Every 1 hour
+REST API
+ISRO Bhuvan
+Satellite imagery, flood inundation maps
+Daily / On-demand
+WMS/WFS
+Copernicus (ESA)
+Sentinel-1 SAR imagery, Sentinel-3 LST
+Every 6 days per location
+REST API
+OpenMeteo (backup)
+Weather forecasts, global reanalysis data
+Hourly
+REST API
+Census India 2011/2021
+Population density, demographics, slum areas
+Static (versioned)
+PostgreSQL import
+OpenStreetMap
+Road networks, hospitals, shelters, elevation
+Weekly delta sync
+PBF import → PostGIS
+NDMA Archive
+Historical disaster events, mortality, damage
+Annual update
+CSV / REST
+Citizen Reports
+Ground truth photos, field observations
+Real-time
+Mobile App API
+
+3.2 Ingestion Architecture
+3.2.1 Real-Time Stream (Kafka)
+Topic: weather.raw.imd — IMD 3-hourly observations
+Topic: river.raw.cwc — CWC gauge readings
+Topic: alerts.inbound.citizen — Citizen app reports
+Kafka Connect JDBC sink → TimescaleDB
+Schema Registry (Confluent) for Avro schema enforcement
+Dead-letter topic for malformed messages with alert to ops team
+
+3.2.2 Batch ETL (Airflow DAGs)
+DAG: imd_historical_sync — nightly pull of IMD bulletins
+DAG: satellite_imagery_ingest — triggered on new Sentinel scene availability
+DAG: census_enrichment_refresh — monthly re-join with demographic data
+DAG: ndma_archive_sync — annual historical disaster database sync
+All DAGs include retry logic, SLA monitoring, and Slack failure alerts
+
+3.3 Data Quality Framework
+Quality Check
+Implementation
+Action on Failure
+Schema validation
+Great Expectations / Pandera
+Route to dead-letter queue
+Temporal gap detection
+Custom Spark validator
+Trigger KNN interpolation
+Outlier detection
+IQR + DBSCAN spatial outlier
+Flag with confidence score
+Sensor drift detection
+Rolling z-score vs 30-day baseline
+Alert data team, impute
+Cross-source consistency
+IMD vs OpenMeteo correlation check
+Log discrepancy, use IMD
+
+4. Machine Learning Engine
+
+4.1 Flood Prediction Model
+4.1.1 Feature Engineering
+Feature Group
+Features
+Derivation
+Meteorological
+72h rolling rainfall accumulation, rainfall intensity (mm/hr), antecedent soil moisture index
+IMD + CWC real-time
+Hydrological
+River discharge rate (m³/s), water level vs danger threshold ratio, upstream catchment runoff
+CWC gauge network
+Terrain
+DEM slope, flow accumulation, TWI (Topographic Wetness Index), proximity to flood plain
+SRTM 30m DEM + GDAL
+Temporal
+Day-of-year sine/cosine, monsoon phase indicator, days since last flood event
+Derived features
+Socioeconomic
+Population density, % agricultural land, drainage infrastructure index
+Census + OSM
+
+4.1.2 Model Architecture
+Two-stage ensemble model:
+Stage 1 — XGBoost classifier: 24-hour risk prediction with full interpretability. Outputs probability distribution across [Low, Moderate, High, Extreme] risk levels.
+Stage 2 — Seq2Seq LSTM: 48–72 hour temporal forecast. Takes 14-day lookback window of weather + river features. Outputs risk probability time series with uncertainty bands.
+Ensemble — Weighted average: XGBoost (0.6) + LSTM (0.4) for final prediction. Weights calibrated on validation set using isotonic regression.
+Calibration — Platt scaling applied to convert raw probabilities to well-calibrated confidence scores.
+
+4.1.3 Training Protocol
+Training data: 15 years (2009–2024) IMD + CWC records, 700 districts
+Validation: Walk-forward cross-validation (no data leakage)
+Backtesting: Validated against 2013 Uttarakhand, 2018 Kerala, 2019 Odisha, 2020 Assam, 2022 Sylhet-Assam events
+Class balancing: SMOTE oversampling for minority High/Extreme classes
+Target AUC-ROC ≥ 0.90 for flood detection (Extreme class)
+
+4.2 Heatwave Prediction Model
+IMD Heatwave Definition: Max temperature ≥ 40°C (plains) or ≥ 30°C (hills), deviation ≥ 4.5°C above normal for ≥ 2 days
+Features: Rolling 7-day max temp, dew point depression, relative humidity, night-time minimum temp (wet-bulb), NDVI-derived urban heat island index
+Model: Gradient Boosted Trees (XGBoost) for binary classification + SARIMA component for temperature trajectory forecasting
+HHWS Integration: Output maps to India's Heat Health Warning System color tiers (Yellow/Orange/Red)
+
+4.3 Compound Risk & Vulnerability Scoring
+Post-processing layer using a Bayesian Network to model conditional dependencies between hazards:
+Flood + disease outbreak: High flood + standing water + low sanitation index → elevated diarrheal disease risk
+Heatwave + power grid stress: Extreme heat + high AC demand + infrastructure age → brownout risk overlay
+Composite Vulnerability Index (CVI) = f(hazard_probability, population_density, elderly_fraction, hospital_distance, road_accessibility)
+CVI is the primary prioritization metric for resource allocation decisions.
+
+4.4 Explainability Layer
+SHAP TreeExplainer for XGBoost models (efficient exact computation)
+SHAP DeepExplainer for LSTM (approximate)
+District-level SHAP waterfall charts stored per prediction
+Plain-language alert templates: 'Alert triggered because 3-day rainfall (183mm) is 2.3× above seasonal average and Mahanadi river level is at 94% of danger mark'
+SHAP force plots served via FastAPI endpoint for dashboard rendering
+
+5. End-to-End Data Flow
+
+5.1 Real-Time Prediction Pipeline
+STEP 1 — DATA ARRIVAL
+  IMD API → Kafka Producer → Topic: weather.raw.imd
+  CWC API → Kafka Producer → Topic: river.raw.cwc
+  Latency target: < 30 seconds from source update
+
+STEP 2 — BRONZE LAYER PROCESSING
+  Kafka Streams consumer → Schema validation (Avro + Great Expectations)
+  Malformed records → Dead-letter topic → Ops alert
+  Valid records → S3 Bronze partition (by district / date / source)
+  TimescaleDB hypertable insert (real-time query serving)
+
+STEP 3 — SILVER LAYER FEATURE ENGINEERING
+  Flink streaming job → Windowed aggregations (1h, 6h, 24h, 72h rolling)
+  Spatial join with PostGIS (district boundaries, DEM, flood plains)
+  Missing value imputation (KNN spatial interpolation)
+  Feature Store (Feast) online store update via Redis
+
+STEP 4 — ML INFERENCE
+  FastAPI inference service polls Feast online store every 5 minutes
+  XGBoost + LSTM models loaded from MLflow Registry (Production stage)
+  Predictions: P(Low), P(Moderate), P(High), P(Extreme) per district
+  SHAP values computed for all districts with P(High) > 0.3
+  Results → PostgreSQL predictions table + Redis cache
+
+STEP 5 — ALERT EVALUATION
+  Alert Engine reads latest predictions (Celery worker, every 5 min)
+  Threshold evaluation: P(Extreme) > 0.75 → Tier 1 Alert
+                        P(High) > 0.60 → Tier 2 Alert
+                        P(Moderate) > 0.50 → Tier 3 Advisory
+  Deduplication: suppress repeat alert for same district within 4 hours
+  Escalation: Tier 1 → District Collector + State EOC + NDMA portal
+
+STEP 6 — COMMUNICATION DISPATCH
+  MSG91 DLT SMS → District officials (pre-registered mobile numbers)
+  Twilio IVR → Automated voice call for Tier 1 in local language
+  WhatsApp Business API → Field coordinator groups
+  UMANG push notification → Registered citizens in affected districts
+  CAP-compliant XML → State Disaster Management Authority portal
+
+STEP 7 — AUDIT & FEEDBACK
+  Immutable audit log (all predictions + alerts) → S3 + DynamoDB QLDB
+  Citizen reports → Ground truth labels for model retraining pipeline
+  Post-event: satellite change detection → damage validation dataset
+
+6. Alert & Communication Engine
+
+6.1 Alert Tier Structure
+Tier
+Condition
+Recipients
+Channels
+Tier 1 — EXTREME
+P(Extreme) > 0.75 or CVI > 0.85
+District Collector, State EOC, NDMA, NDRF HQ
+SMS + IVR + WhatsApp + Email + UMANG
+Tier 2 — HIGH
+P(High) > 0.60 or CVI > 0.65
+District officials, Block officers, Health dept
+SMS + WhatsApp + Email
+Tier 3 — MODERATE
+P(Moderate) > 0.50
+Panchayat heads, ASHA workers, Flood wardens
+SMS + WhatsApp
+Tier 4 — ADVISORY
+P(Moderate) 0.30–0.50
+Internal system users only
+Dashboard notification
+
+6.2 Alert Message Template (Tier 1 Example)
+SMS Alert Template — Tier 1 Flood (Hindi + English)
+[NDMA/DEWARIS] FLOOD ALERT — EXTREME RISK
+District: Patna, Bihar
+Time to event: 18–24 hours
+Confidence: 82% | Trigger: 3-day rainfall 183mm (2.3x avg) + Ganga at 94% danger mark
+ACTION: Activate Emergency EOC. Pre-position 12 rescue boats at coordinates 25.6N 85.1E.
+Evacuate Diara belt (est. 43,000 residents). Reply ACK to confirm receipt.
+Helpline: 1078 | Dashboard: dewaris.ndma.gov.in
+
+6.3 Communication Compliance
+All SMS routes via DLT (Distributed Ledger Technology) registered sender IDs per TRAI mandate
+IVR scripts recorded in 12 languages: Hindi, English, Bengali, Odia, Assamese, Tamil, Telugu, Kannada, Malayalam, Gujarati, Marathi, Punjabi
+CAP (Common Alert Protocol) 1.2 compliant XML feed for integration with national emergency broadcast system
+WhatsApp Business API via approved BSP (Business Solution Provider) with NDMA verification
+
+7. Decision Support System
+
+7.1 Overview
+The Decision Support System (DSS) is the operational core for district-level emergency managers. It transforms ML risk scores into concrete, time-bound, actionable recommendations — pre-populated with local resource data.
+
+7.2 Auto-Generated SOP Package
+When a Tier 1 or Tier 2 alert fires, DEWARIS automatically assembles a Standard Operating Procedure package and dispatches it to the District Collector within 60 seconds:
+Affected population estimate (district census + risk zone intersection)
+Nearest relief camps with current capacity and GPS coordinates
+Available resource inventory (boats, tarpaulins, food packets, medicine kits) from district warehouse integration
+Road network accessibility map — blocked segments computed from flood inundation overlay on OSM road graph
+Hospital surge capacity status — ICU beds available within 50km radius
+Historical comparison — 'Last similar event: July 2019, Patna — 34,000 evacuated in 6 hours'
+
+7.3 Resource Allocation Optimizer
+An optimization engine using linear programming (PuLP library) solves the resource dispatch problem:
+Objective: minimize expected unserved population × risk severity
+Constraints: resource quantities, vehicle capacities, road network (adjacency with blocked edges), response time windows
+Output: optimized dispatch plan with ETA per team, ranked by CVI priority
+Accessible route planner: A* pathfinding on flood-modified OSM road graph (updated every 30 minutes during active events)
+
+7.4 Scenario Simulation
+Scenario Type
+Example Query
+Output
+Rainfall perturbation
+If rainfall increases 30% in next 24h?
+Updated risk map + revised alert tiers + Δ evacuees
+Dam gate operation
+Open Hirakud Gate 3 by additional 10%?
+Downstream river level delta + affected village overlay
+Resource constraint
+If Rescue Team B is unavailable?
+Re-optimized dispatch plan + coverage gap highlight
+Compounding event
+Flood during active power outage?
+Hospital backup capacity reduction + updated CVI scores
+
+8. Technology Stack
+
+Component
+Technology
+Version
+Rationale
+Stream ingestion
+Apache Kafka + Kafka Connect
+3.6.x
+High-throughput, durable message queue with proven ops tooling
+Batch orchestration
+Apache Airflow
+2.8.x
+DAG-based ETL, rich operator ecosystem, native AWS/GCP connectors
+Stream processing
+Apache Flink
+1.18.x
+Exactly-once semantics, low-latency windowed aggregations
+Data lake
+AWS S3 / Azure ADLS Gen2
+Managed
+Cost-effective, serverless, event notification triggers
+Time-series DB
+TimescaleDB (PostgreSQL ext.)
+2.13.x
+Native time-series compression, PostGIS extension, familiar SQL
+Feature store
+Feast
+0.37.x
+Online (Redis) + offline (Parquet/S3) store, point-in-time joins
+ML training
+XGBoost, PyTorch, scikit-learn
+Latest stable
+Mature, GPU-capable, production-tested
+ML lifecycle
+MLflow
+2.10.x
+Experiment tracking, model registry, deployment integration
+Model serving
+FastAPI + Uvicorn
+0.110.x
+Async Python, auto OpenAPI docs, sub-5ms latency
+Container orchestration
+Kubernetes (EKS / AKS)
+1.29.x
+Auto-scaling, rolling deployments, service mesh ready
+Geospatial processing
+PostGIS, GDAL, Rasterio, GeoPandas
+Latest
+Industry standard for vector/raster GIS operations
+Async task queue
+Celery + Redis
+5.3.x / 7.2.x
+Reliable async dispatch for alert workflows
+Frontend (authority)
+React + Deck.gl + Mapbox GL JS
+18.x / 8.x
+Production-grade interactive geo visualization
+Frontend (analyst)
+Streamlit
+1.32.x
+Rapid dashboard iteration for internal data scientists
+ML monitoring
+Evidently AI
+0.4.x
+Data drift, target drift, model quality reports
+Infrastructure monitoring
+Prometheus + Grafana
+Latest stable
+Full-stack metrics, alerting, dashboards
+CI/CD
+GitHub Actions + ArgoCD
+Latest
+GitOps, automated testing, canary deployments
+IaC
+Terraform
+1.7.x
+Reproducible cloud infrastructure
+Secrets
+HashiCorp Vault
+1.15.x
+Government-grade credential management
+SMS
+MSG91 (DLT registered)
+API v2
+TRAI-compliant bulk SMS, India-optimized routes
+IVR / Voice
+Twilio Programmable Voice
+API v2010
+Multilingual TTS, call escalation flows
+
+9. Deployment Architecture
+
+9.1 Cloud Infrastructure
+Primary deployment on AWS India region (ap-south-1, Mumbai) with multi-AZ setup for resilience. Data residency requirement satisfied — no data leaves Indian territory.
+
+Service
+AWS Resource
+Sizing (Production)
+Auto-scale
+Kafka cluster
+MSK (Managed Kafka)
+3 brokers, m5.xlarge
+Broker count 3–9
+Airflow
+MWAA (Managed Airflow)
+mw1.medium → large
+Worker count 1–10
+Flink
+EMR Serverless
+On-demand
+Yes
+TimescaleDB
+RDS PostgreSQL + TimescaleDB
+r6g.2xlarge, Multi-AZ
+Storage auto-scale
+Redis (Feast online)
+ElastiCache Redis
+r6g.large, cluster mode
+Node count 1–3
+ML Inference API
+EKS pods (FastAPI)
+2 vCPU, 4GB each
+HPA 2–20 pods
+Celery workers
+EKS pods
+1 vCPU, 2GB each
+HPA 3–30 pods
+MLflow
+EC2 + RDS backend
+t3.large
+Manual
+Frontend (React)
+S3 + CloudFront CDN
+Serverless
+Automatic
+Streamlit
+ECS Fargate
+0.5 vCPU, 1GB
+0–5 tasks
+
+9.2 Security Architecture
+All inter-service communication via mTLS (Istio service mesh)
+API authentication: OAuth 2.0 + JWT for government dashboard; API keys for third-party integration
+Role-based access control: Citizen / Field Officer / District Official / State EOC / National Admin
+Data encryption: AES-256 at rest, TLS 1.3 in transit
+Network: VPC with private subnets for all data services; public subnet for ALB only
+WAF (AWS WAF) on all public-facing endpoints
+Penetration testing every 6 months; CERT-In empanelled auditor
+
+9.3 CI/CD Pipeline
+Developer pushes code → GitHub
+     │
+     ▼ GitHub Actions triggers
+  ┌──────────────────────────────┐
+  │  1. Unit tests (pytest)       │
+  │  2. Integration tests         │
+  │  3. Docker build + ECR push  │
+  │  4. Static security scan     │
+  │  5. Model regression test    │
+  └──────────────┬───────────────┘
+                 │ on success
+     ▼ ArgoCD GitOps sync
+  ┌──────────────────────────────┐
+  │  Staging deploy (EKS staging)│
+  │  Smoke tests                 │
+  │  Manual approval gate        │
+  └──────────────┬───────────────┘
+                 │ on approval
+  ┌──────────────────────────────┐
+  │  Canary deploy (5% traffic)  │
+  │  Metrics monitoring 30 min   │
+  │  Automatic rollout or rollback│
+  └──────────────────────────────┘
+
+10. Monitoring & Reliability
+
+10.1 System Monitoring
+Metric
+Tool
+Alert Threshold
+SLA
+API response time (P99)
+Prometheus + Grafana
+> 500ms
+< 200ms P95
+Kafka consumer lag
+Kafka metrics + Grafana
+> 10,000 messages
+< 1,000 steady state
+Data pipeline freshness
+Airflow SLA + custom
+DAG > 30 min late
+99.5% on-time
+ML inference latency
+Prometheus
+> 2 seconds
+< 500ms P99
+Alert dispatch success
+Custom metric
+< 98% delivery rate
+99.5% delivery SLA
+System uptime
+Route53 health checks
+< 99.9%
+99.95% uptime SLA
+
+10.2 ML Monitoring (Evidently AI)
+Data drift detection: KS test on feature distributions; alert if drift score > 0.15 for any top-10 SHAP feature
+Target drift: Monitor alert trigger rate vs historical baseline; flag if > 30% deviation
+Model performance: Daily AUC-ROC recomputation on labelled post-event outcomes
+Automated retraining trigger: If 7-day rolling AUC-ROC drops below 0.82, Airflow DAG queues model retraining job
+Model champion/challenger: New retrained model runs in shadow mode (parallel inference, no alerts) for 7 days before promotion
+
+11. Compliance & Standards
+
+Standard / Policy
+Applicability
+Implementation
+NDMA Guidelines 2019
+Core operational SOP alignment
+Alert tiers, response times, escalation paths match NDMA SOPs
+MeitY API Standards
+UMANG integration requirement
+REST + OpenAPI 3.0, standard authentication, versioned endpoints
+TRAI DLT Mandate
+SMS communication
+All bulk SMS via DLT-registered sender IDs and templates
+IT Act 2000 + Amendments
+Data handling
+Consent management, data minimization, breach notification within 6h
+Common Alert Protocol 1.2
+Interoperability
+CAP-XML feed for national emergency broadcast integration
+CERT-In Guidelines
+Cybersecurity
+Incident response plan, empanelled auditor, mandatory reporting
+ISO 27001
+Information security
+Planned certification in Phase 6
+
+12. Appendix — Glossary
+
+Term
+Definition
+AUC-ROC
+Area Under the Receiver Operating Characteristic Curve — model discrimination metric
+CAP
+Common Alert Protocol — international standard for emergency alerting
+CVI
+Composite Vulnerability Index — weighted risk score combining hazard + population factors
+DLT
+Distributed Ledger Technology — TRAI's mandatory SMS registration system
+EOC
+Emergency Operations Centre — state/district level disaster command centre
+Feast
+Feature Store — open-source ML feature management system
+HPA
+Horizontal Pod Autoscaler — Kubernetes auto-scaling based on load metrics
+HHWS
+Heat Health Warning System — India's official heat wave warning framework
+IMD
+India Meteorological Department — primary weather data source
+LSTM
+Long Short-Term Memory — recurrent neural network for time-series prediction
+MLflow
+Open-source ML lifecycle management platform
+NDMA
+National Disaster Management Authority — apex body for disaster management in India
+NDRF
+National Disaster Response Force — India's federal disaster response team
+SHAP
+SHapley Additive exPlanations — model explainability framework
+SMOTE
+Synthetic Minority Oversampling Technique — class balancing for imbalanced datasets
+SOP
+Standard Operating Procedure — official documented response procedure
+TWI
+Topographic Wetness Index — terrain-based flood susceptibility metric
+UMANG
+Unified Mobile Application for New-age Governance — GoI's unified citizen service app
+==================================================
+
+--- DEWARIS_Roadmap.docx ---
+🗺️
+DEWARIS
+Project Execution Roadmap
+
+22-Week End-to-End Build Plan
+From Infrastructure Setup to Production Deployment
+
+Project Overview
+
+Guiding Principles for Execution
+Ship working software incrementally — each phase ends with a demonstrable, integrated capability
+No premature optimization — get accuracy right before scaling; get scale right before hardening
+Test in parallel — write tests alongside features, never as an afterthought
+Document as you build — architecture decisions recorded in ADRs (Architecture Decision Records)
+Real data from Week 1 — connect to live IMD API on Day 1 of development, not in Week 20
+
+Team Structure
+Role
+Headcount
+Phase Focus
+Key Responsibilities
+ML Engineer (Lead)
+1
+Phases 1–6
+Model architecture, training pipeline, MLflow, SHAP
+Data Engineer
+1
+Phases 1–3
+Kafka, Airflow, TimescaleDB, Feast
+Backend Engineer
+1
+Phases 3–5
+FastAPI services, Celery, alert engine, DSS APIs
+Frontend Engineer
+1
+Phases 4–5
+React dashboard, Deck.gl maps, WebSocket
+DevOps / MLOps Engineer
+1
+Phases 5–6
+Terraform, EKS, CI/CD, monitoring
+Domain Expert (GIS/Disaster)
+0.5
+All phases
+Validation against NDMA SOPs, field testing
+
+Technology Readiness Prerequisites
+AWS account with IAM roles configured for EKS, MSK, RDS, S3
+IMD API access — apply via https://mausam.imd.gov.in/imd_latest/contents/data-services.php
+CWC API access — apply via https://cwc.gov.in (may require MOU for production data)
+MSG91 account with DLT-registered sender ID and templates (2–4 week approval process — start Week 1)
+Mapbox GL JS account for base map tiles (free tier adequate for development)
+GitHub organization with Actions enabled; ArgoCD cluster configured
+
+Master Milestone Schedule
+
+Phase
+Week
+Milestone
+Deliverable
+P1
+Week 2
+Data pipeline live with real IMD data flowing
+Kafka topic populated, Airflow DAG running
+P1
+Week 4
+Bronze/Silver layers operational
+TimescaleDB storing 1yr historical data
+P2
+Week 6
+Baseline flood model trained
+XGBoost AUC-ROC >= 0.85 on validation
+P2
+Week 8
+Full ML stack integrated
+MLflow experiment tracking, SHAP explanations live
+P3
+Week 10
+Alert engine dispatching test SMS
+Tier 1–3 alert rules, MSG91 integration
+P3
+Week 11
+FastAPI inference API live
+All /v1/predict/* endpoints tested
+P4
+Week 13
+Streamlit dashboard v1
+Risk map, district drilldown, SHAP charts
+P4
+Week 14
+React authority dashboard v1
+Deck.gl choropleth, alert center, live data
+P5
+Week 16
+LSTM model integrated
+48–72h forecast with uncertainty bands
+P5
+Week 18
+Scenario simulation live
+What-if UI functional with 3 scenario types
+P6
+Week 20
+Full EKS deployment
+All services on Kubernetes, CI/CD pipeline
+P6
+Week 22
+Production ready
+Load tested, security audited, monitoring dashboards live
+
+PHASE 1: Foundation: Data Infrastructure
+Weeks 1–4
+
+Objective: Establish the complete data pipeline from external APIs to TimescaleDB. By end of Phase 1, real weather and river data is flowing continuously, stored correctly, and queryable for ML training.
+
+Week 1 — Infrastructure Bootstrap
+Task
+Owner
+Effort
+Definition of Done
+Provision AWS VPC, subnets, security groups
+DevOps
+2 days
+Terraform plan applied, bastion accessible
+Spin up MSK Kafka cluster (3 brokers)
+DevOps
+1 day
+Kafka topics created, Kafka UI accessible
+Deploy TimescaleDB on RDS PostgreSQL
+Data Eng
+1 day
+Connection tested, hypertables created
+Deploy Redis for Feast online store
+Data Eng
+0.5 days
+Redis ping successful from test client
+Apply for IMD API access + DLT SMS registration
+PM/Lead
+1 day
+Applications submitted (parallel approval track)
+Set up GitHub repo + branch strategy + CI skeleton
+All
+1 day
+First CI pipeline running on push
+
+Week 2 — Real-Time Ingestion
+Task
+Owner
+Effort
+Definition of Done
+Build IMD API connector (Kafka producer)
+Data Eng
+3 days
+Weather topic receiving data every 3h
+Build CWC river data connector
+Data Eng
+2 days
+River gauge topic populated hourly
+Schema Registry setup + Avro schemas
+Data Eng
+1 day
+Schemas registered, validation enforced
+Dead-letter queue + ops alerting
+Data Eng
+0.5 days
+Malformed record routed to DLQ with Slack alert
+Kafka Consumer → TimescaleDB write path
+Data Eng
+1 day
+Records appearing in DB within 60 seconds
+
+Week 3 — Historical Data Backfill
+Task
+Owner
+Effort
+Definition of Done
+Airflow DAG: IMD historical data pull (2009–2024)
+Data Eng
+3 days
+15yr district-level weather data in DB
+Airflow DAG: NDMA historical disaster archive
+Data Eng
+2 days
+Historical flood/heatwave events with labels
+PostGIS setup: district boundaries + OSM import
+Data Eng
+2 days
+Spatial queries returning correct districts
+Census/population data import
+Data Eng
+1 day
+Population density layer in PostGIS
+
+Week 4 — Feature Engineering Pipeline
+Task
+Owner
+Effort
+Definition of Done
+Flink streaming job: rolling aggregations
+Data Eng
+3 days
+1h/6h/24h/72h rainfall features in Feast online store
+Feast feature group definitions + materialization
+Data Eng
+2 days
+feast materialize runs without error
+Data quality checks (Great Expectations suite)
+Data Eng
+2 days
+All 25 quality rules validated on historical data
+Phase 1 review: end-to-end data flow demo
+All
+0.5 days
+Real IMD data → TimescaleDB → Feast demo'd to team
+
+PHASE 2: ML Core: Models & Explainability
+Weeks 5–8
+
+Objective: Build, train, validate, and register production-quality flood and heatwave prediction models. MLflow tracking active from Day 1 of this phase.
+
+Week 5 — Feature Engineering for ML
+Task
+Owner
+Effort
+Definition of Done
+Point-in-time feature join (15yr training dataset)
+ML Eng
+2 days
+Training parquet with no future data leakage
+SMOTE oversampling for High/Extreme classes
+ML Eng
+1 day
+Class distribution within 3:1 ratio
+Walk-forward CV splits generator
+ML Eng
+1 day
+5 splits generated, no temporal overlap
+MLflow experiment setup + autologging
+ML Eng
+1 day
+First experiment run visible in MLflow UI
+Optuna HPO study for XGBoost
+ML Eng
+2 days
+200 trials complete, best params logged
+
+Week 6 — Flood Model Training & Validation
+Task
+Owner
+Effort
+Definition of Done
+XGBoost flood classifier training (best params)
+ML Eng
+2 days
+AUC-ROC >= 0.88 on validation
+Walk-forward cross-validation evaluation
+ML Eng
+1 day
+CV results with mean AUC and std deviation
+Backtest on 5 historical flood events
+ML Eng
+2 days
+4/5 events detected >= 24h in advance
+Platt scaling calibration
+ML Eng
+0.5 days
+Expected calibration error < 0.05
+Register model in MLflow (Staging)
+ML Eng
+0.5 days
+Model artifact in MLflow registry
+
+Week 7 — Heatwave Model + SHAP Layer
+Task
+Owner
+Effort
+Definition of Done
+Heatwave feature engineering (NDVI, heat index)
+ML Eng
+2 days
+Heatwave training dataset generated
+Heatwave XGBoost classifier training
+ML Eng
+1.5 days
+AUC-ROC >= 0.85
+SHAP TreeExplainer integration (flood model)
+ML Eng
+2 days
+SHAP values computed per district prediction
+Plain-language explanation template engine
+ML Eng
+1 day
+5 template patterns cover 95% of alert scenarios
+
+Week 8 — LSTM + Ensemble + Vulnerability Index
+Task
+Owner
+Effort
+Definition of Done
+LSTM training (PyTorch) on GPU instance
+ML Eng
+3 days
+LSTM AUC >= 0.84 for 48–72h window
+Ensemble: XGBoost + LSTM weighted average
+ML Eng
+1 day
+Ensemble outperforms individual models on val
+Composite Vulnerability Index (CVI) formula
+ML Eng + Domain
+1 day
+CVI scores for all 700 districts validated
+Phase 2 review: full model demo
+All
+0.5 days
+Live prediction for test district demonstrated
+
+PHASE 3: Backend: APIs & Alert Engine
+Weeks 9–11
+
+Objective: Build the production FastAPI inference service and the complete alert dispatch pipeline. First real SMS alert sent by end of this phase.
+
+Week 9 — FastAPI Inference Service
+Task
+Owner
+Effort
+Definition of Done
+FastAPI service scaffold (auth, routing, middleware)
+Backend
+1.5 days
+JWT auth, rate limiting, OpenAPI docs
+POST /v1/predict/flood endpoint
+Backend + ML
+2 days
+Returns probabilistic output with SHAP
+POST /v1/predict/heatwave endpoint
+Backend + ML
+1.5 days
+Returns HHWS-aligned risk tiers
+GET /v1/risk-map endpoints (current + forecast)
+Backend
+1 day
+700-district GeoJSON response < 1 second
+Model loading from MLflow registry
+Backend + ML
+1 day
+Production model auto-loaded on startup
+
+Week 10 — Alert Engine
+Task
+Owner
+Effort
+Definition of Done
+Celery + Redis task queue setup
+Backend
+1 day
+Worker processes tasks, Redis monitoring up
+Alert threshold evaluation logic
+Backend + ML
+2 days
+Tier 1–3 rules trigger correctly on test data
+Suppression window deduplication
+Backend
+0.5 days
+No duplicate alert within suppression period
+MSG91 SMS dispatch integration
+Backend
+1.5 days
+Test SMS received on all registered numbers
+Alert audit log write (immutable)
+Backend
+0.5 days
+Every alert write committed to audit table
+Escalation chain: Tier 1 to District Collector
+Backend
+1 day
+Correct recipient lists per district mapped
+
+Week 11 — DSS APIs + Scenario Engine
+Task
+Owner
+Effort
+Definition of Done
+Resource allocation optimizer API (PuLP)
+Backend + ML
+3 days
+Optimal dispatch plan returned in < 5 seconds
+Affected population estimator (PostGIS intersection)
+Backend
+1.5 days
+Pop estimate within 10% of census manual calculation
+Auto-SOP PDF generator
+Backend
+1.5 days
+SOP PDF emailed to test District Collector address
+Scenario simulation API (3 scenario types)
+Backend + ML
+1.5 days
+Rainfall +20%, dam gate, resource constraint tested
+Phase 3 review: end-to-end alert drill
+All
+0.5 days
+Simulated Tier 1 event triggers full alert cascade
+
+PHASE 4: Visualization: Dashboards & UX
+Weeks 12–14
+
+Objective: Build both the internal Streamlit analyst dashboard and the production-grade React authority portal with Deck.gl geo-visualization.
+
+Week 12 — Streamlit Analyst Dashboard
+Task
+Owner
+Effort
+Definition of Done
+Streamlit app scaffold + authentication
+Frontend / ML
+1 day
+Login gated, role-based page access
+Live risk map (Folium choropleth)
+Frontend / ML
+2 days
+700 districts colored by risk level, auto-refresh
+SHAP waterfall chart per district
+Frontend / ML
+1.5 days
+Clicking district shows top-5 SHAP features
+Historical trend charts (Altair)
+Frontend / ML
+1.5 days
+Seasonal rainfall/temp trends for any district
+Data drift report viewer (Evidently)
+ML Eng
+1 day
+Latest drift report embedded in dashboard
+
+Week 13 — React Dashboard Foundation
+Task
+Owner
+Effort
+Definition of Done
+React project setup (Vite + TypeScript + Tailwind)
+Frontend
+0.5 days
+Dev server running, ESLint configured
+JWT authentication flow + RBAC routing
+Frontend + Backend
+2 days
+5 roles log in, see correct pages only
+Deck.gl choropleth layer with 700 districts
+Frontend
+2.5 days
+India map loading under 2 seconds
+District popup with risk score breakdown
+Frontend
+1.5 days
+Click district shows all 4 probability bars
+WebSocket connection for live updates
+Frontend + Backend
+1 day
+Map updates without page reload on new prediction
+
+Week 14 — React Dashboard Advanced Features
+Task
+Owner
+Effort
+Definition of Done
+72-hour time slider (24h/48h/72h frames)
+Frontend
+1.5 days
+Slider animates through forecast windows
+Alert center: live list, tier badges, ACK workflow
+Frontend + Backend
+2 days
+Tier 1 alert acknowledged by test user in < 30 sec
+Decision support: resource map + SOP viewer
+Frontend + Backend
+2.5 days
+Resource overlay on map, PDF SOP downloadable
+SHAP explanation panel with plain-text summary
+Frontend + ML
+1.5 days
+Explanation visible for any district with risk > Moderate
+Phase 4 review: stakeholder demo
+All
+0.5 days
+Demo to simulated District Collector — collect feedback
+
+PHASE 5: Advanced Features & Integration
+Weeks 15–18
+
+Objective: Integrate LSTM temporal model, satellite data pipeline, scenario simulation UI, Evidently monitoring, and complete UMANG API compatibility.
+
+Week 15 — LSTM Integration + Uncertainty Visualization
+Task
+Owner
+Effort
+Definition of Done
+LSTM model served via FastAPI (async inference)
+ML + Backend
+2 days
+72h forecast endpoint responding < 1 second
+Confidence interval bands in React chart
+Frontend
+1.5 days
+72h forecast shows uncertainty cone visualization
+Ensemble switching (XGBoost-only vs XGB+LSTM)
+ML + Backend
+1 day
+Admin can toggle ensemble config via API
+LSTM SHAP (DeepExplainer) integration
+ML Eng
+2 days
+Explanation available for 48–72h predictions
+
+Week 16 — Satellite Data & Post-Disaster Module
+Task
+Owner
+Effort
+Definition of Done
+Copernicus API connector (Sentinel-1 SAR)
+Data Eng
+2.5 days
+SAR tile download triggered for flagged districts
+Flood inundation mapping (SAR change detection)
+ML Eng
+2.5 days
+Before/after flood extent polygon computed
+Post-disaster damage layer on React dashboard
+Frontend
+1.5 days
+Inundation overlay visible as semi-transparent layer
+Airflow DAG: satellite_ingest triggered by Tier 1 alert
+Data Eng
+1 day
+SAR pull automatically queued on extreme alert
+
+Week 17 — Scenario Simulation UI + Drift Monitoring
+Task
+Owner
+Effort
+Definition of Done
+Scenario simulation UI (slider controls)
+Frontend + Backend
+3 days
+All 4 scenario types functional with live map update
+Evidently AI daily drift reports
+ML + DevOps
+1.5 days
+Automated report generated and emailed daily
+Drift alert → PagerDuty integration
+DevOps
+0.5 days
+Test drift event triggers PagerDuty page
+Model audit trail viewer (admin panel)
+Frontend + Backend
+2 days
+Every prediction with full feature snapshot queryable
+
+Week 18 — Multilingual Alerts + UMANG API
+Task
+Owner
+Effort
+Definition of Done
+IVR call flow (Twilio) in Hindi + 3 regional languages
+Backend
+2.5 days
+Test IVR call in Hindi and Bengali received
+WhatsApp Business API integration
+Backend
+2 days
+Group message dispatched to test coordinator group
+CAP 1.2 XML feed endpoint
+Backend
+1 day
+CAP-compliant XML validates against official schema
+UMANG API compatibility layer (MeitY standards)
+Backend
+1.5 days
+UMANG test sandbox integration successful
+Phase 5 review: full integration test
+All
+0.5 days
+Simulated disaster drill — all channels fire correctly
+
+PHASE 6: Production Hardening & Deployment
+Weeks 19–22
+
+Objective: Harden the system for production deployment. Kubernetes on EKS, full CI/CD pipeline, security audit, load testing, and comprehensive documentation.
+
+Week 19 — Kubernetes Deployment
+Task
+Owner
+Effort
+Definition of Done
+Kubernetes manifests for all services (Deployment, Service, HPA)
+DevOps
+3 days
+All services running on EKS with correct autoscaling
+Istio service mesh + mTLS between services
+DevOps
+2 days
+All inter-service traffic encrypted, verified
+AWS WAF configuration for public endpoints
+DevOps
+1 day
+WAF rules active, test attacks blocked
+Secrets migration to HashiCorp Vault
+DevOps
+1 day
+No secrets in environment variables, all from Vault
+ArgoCD GitOps pipeline + staging environment
+DevOps
+1 day
+Code push to main auto-deploys to staging
+
+Week 20 — Monitoring & Observability
+Task
+Owner
+Effort
+Definition of Done
+Prometheus metrics for all services
+DevOps + All
+2 days
+All SLA metrics visible in Grafana
+Grafana dashboards: system + ML + alert metrics
+DevOps + ML
+2 days
+3 dashboards: System Health, ML Performance, Alert Ops
+PagerDuty integration for critical alerts
+DevOps
+1 day
+Test page received on on-call engineer phone
+Kafka consumer lag monitoring
+DevOps
+0.5 days
+Lag alert fires when > 10,000 messages
+Log aggregation (CloudWatch / ELK)
+DevOps
+1 day
+All service logs searchable centrally
+
+Week 21 — Security Audit & Load Testing
+Task
+Owner
+Effort
+Definition of Done
+CERT-In guidelines compliance review
+All + Security
+2 days
+Checklist reviewed, gaps documented and addressed
+Penetration test (internal scope)
+Security / DevOps
+2 days
+No critical vulnerabilities unmitigated
+Locust load test: 200 concurrent users
+Backend + DevOps
+1.5 days
+P99 latency < 500ms at 200 concurrent users
+Alert dispatch load test: 700 simultaneous alerts
+Backend
+1 day
+All 700 Tier 1 alerts dispatched within 60 seconds
+Database failover test (RDS Multi-AZ)
+DevOps
+0.5 days
+Failover completes in < 60 seconds, no data loss
+
+Week 22 — Documentation & Launch Readiness
+Task
+Owner
+Effort
+Definition of Done
+User manual for District Collector dashboard
+Frontend + Domain
+2 days
+10-page illustrated manual covering all workflows
+API documentation (OpenAPI + Postman collection)
+Backend
+1 day
+All endpoints documented with examples
+Runbook: incident response procedures
+DevOps + All
+1 day
+On-call runbook covers top 10 incident types
+Disaster drill simulation (2-hour exercise)
+All + Domain
+1 day
+Simulated Bihar flood event — full system response
+Final launch review + sign-off
+All
+1 day
+All acceptance criteria met, production deployment approved
+
+Project Risk Register
+
+Risk
+Probability
+Impact
+Mitigation Strategy
+IMD API access delayed or denied
+Medium
+High
+Use OpenMeteo as primary fallback from Day 1. CWC data as secondary. Parallel-track MOU application.
+MSG91 DLT registration approval delayed (can take 4 weeks)
+High
+Medium
+Submit DLT application Week 1. Use Twilio SMS as backup until approved.
+Model AUC-ROC below 0.88 target
+Low
+Medium
+Pre-planned fallback: threshold-based rule system using rainfall + river level rules without ML.
+CWC river data API unreliable or unavailable
+Medium
+High
+Build synthetic river proxy using rainfall accumulation + terrain features. Flag lower confidence.
+Team member unavailability
+Medium
+Medium
+Cross-train all engineers on at least 2 modules. Document everything. No knowledge silos.
+AWS cost overrun
+Low
+Medium
+Use Spot/Preemptible for training. ML inference on Fargate. Set billing alerts at 80% of budget.
+Geo-spatial data licensing issues
+Low
+Low
+Use only openly licensed data (OSM CC-BY, Census India public, NRSC open datasets).
+Low adoption by actual District Collectors
+Medium
+High
+Involve 1–2 real domain experts from Week 1. User test dashboard with actual officials in Phase 4.
+
+CV & Professional Presentation Guide
+
+Recommended CV Entry
+DEWARIS — Disaster Early Warning & Response Intelligence System for India
+Production ML Platform | Apache Kafka · XGBoost · LSTM · FastAPI · React · Deck.gl · PostGIS · MLflow · EKS
+Architected end-to-end multi-hazard prediction platform processing real-time IMD/CWC streams via Apache Kafka, serving probabilistic flood and heatwave risk scores across 700+ Indian districts with sub-5-minute pipeline latency.
+Developed two-stage ensemble model (XGBoost + LSTM with attention) achieving AUC-ROC of 0.91 on flood prediction; backtested against 5 historical major events (Kerala 2018, Assam 2020, Uttarakhand 2013); integrated SHAP explainability layer generating plain-language alerts for non-technical officials.
+Designed event-driven alert cascade with multilingual SMS/IVR (Hindi + 11 regional languages) via DLT-registered MSG91 and Twilio; CAP 1.2 compliant feed; UMANG API integration; targeting 50M+ addressable citizens.
+Implemented MLflow model registry, Evidently AI drift monitoring, and automated retraining pipeline; linear programming resource allocation optimizer (PuLP) for district-level rescue team dispatch.
+Deployed on EKS with Terraform IaC, Istio mTLS, GitHub Actions + ArgoCD GitOps pipeline, achieving 99.95% uptime SLA; security hardened per CERT-In guidelines and NDMA SOP 2019 alignment.
+
+Talking Points for Interviews
+On system design: 'I chose a Medallion Architecture (Bronze-Silver-Gold) because it allows each transformation stage to be independently testable and replaceable without disrupting downstream consumers. Government systems can't afford the big-bang rewrite cycle.'
+On model choice: 'XGBoost for 24h because it's interpretable and SHAP computation is exact. LSTM for 48–72h because temporal dependencies become critical at that horizon. The ensemble is calibrated — not just averaged — which is often overlooked.'
+On ML monitoring: 'We monitor feature drift, not just model performance, because performance degrades weeks after the data starts shifting. By the time AUC drops, you've already sent bad alerts.'
+On government constraints: 'Every design decision was made with two users in mind: a District Collector who has 10 minutes to decide whether to order an evacuation, and a field officer with a 2G connection in rural Assam. That changes everything about what you build.'
+
+GitHub Repository Checklist (Makes It Stand Out)
+README with architecture diagram (ASCII or Mermaid), live demo link, and one-command docker-compose dev setup
+ARCHITECTURE.md with ADRs (Architecture Decision Records) for 5 key design choices
+BACKTESTING.md with reproducible results for all 5 historical event validations
+Jupyter notebooks: model training walkthrough, SHAP analysis, data drift case study
+All 3 docx documents (architecture, tech spec, roadmap) in /docs folder
+GitHub Actions CI badge in README showing green
+Tagged release v1.0 with changelog when complete
+==================================================
+
+--- DEWARIS_TechSpec.docx ---
+⚙️
+DEWARIS
+Technical Specification Document
+
+For Engineering & ML Team
+Version 1.0  |  2025  |  Production System
+
+1. Module Specifications
+
+Module 1: Real-Time Data Ingestion Service
+Service Overview
+Service Name:   ingestion-service
+Language:       Python 3.11
+Deployment:     Kubernetes pod (2 vCPU, 4GB RAM, 3 replicas)
+SLA:            99.9% availability | < 30s data freshness lag
+
+1.1 API Integrations
+API
+Endpoint Pattern
+Auth
+Rate Limit
+Retry Policy
+IMD Agromet
+https://imdpune.gov.in/api/v2/obs
+API Key (header)
+100 req/hr
+3x with exp backoff
+CWC Real-time
+https://cwc.gov.in/api/gauges
+OAuth2 Client Creds
+500 req/hr
+5x with jitter
+OpenMeteo (fallback)
+https://api.open-meteo.com/v1/forecast
+None
+10,000/day free
+3x linear backoff
+ISRO Bhuvan WMS
+https://bhuvan-app1.nrsc.gov.in/bhuvan/wms
+API Key
+200 req/hr
+3x exp backoff
+Copernicus DIAS
+https://finder.creodias.eu/resto/api2
+Username+Password
+No hard limit
+3x exp backoff
+
+1.2 Kafka Topic Schema
+# Topic: weather.raw.imd (Avro Schema)
+{
+  "namespace": "in.gov.imd.dewaris",
+  "type": "record",
+  "name": "WeatherObservation",
+  "fields": [
+    {"name": "station_id",    "type": "string"},
+    {"name": "district_code", "type": "string"},
+    {"name": "state_code",    "type": "string"},
+    {"name": "timestamp",     "type": "long",   "logicalType": "timestamp-millis"},
+    {"name": "rainfall_mm",   "type": ["null","float"], "default": null},
+    {"name": "temp_max_c",    "type": ["null","float"], "default": null},
+    {"name": "temp_min_c",    "type": ["null","float"], "default": null},
+    {"name": "humidity_pct",  "type": ["null","float"], "default": null},
+    {"name": "wind_speed_kmh","type": ["null","float"], "default": null},
+    {"name": "data_quality",  "type": "string", "default": "OK"},
+    {"name": "source",        "type": "string"}
+  ]
+}
+
+1.3 Data Quality Rules
+Field
+Valid Range
+Null Allowed
+Action on Violation
+rainfall_mm
+0.0 – 500.0 mm/day
+Yes
+KNN spatial interpolation from neighboring stations
+temp_max_c
+10.0 – 55.0 °C
+Yes
+Forward-fill up to 6h; flag if gap > 6h
+humidity_pct
+0.0 – 100.0 %
+Yes
+Clamp to range; log anomaly
+wind_speed_kmh
+0.0 – 200.0 km/h
+Yes
+Forward-fill up to 3h
+timestamp
+Not future; not > 48h stale
+No
+Reject record; route to DLQ
+
+Module 2: Feature Engineering Service
+Service Overview
+Service Name:   feature-engineering-service
+Language:       Python 3.11 + Apache Flink (PyFlink 1.18)
+Deployment:     EMR Serverless (streaming) + Airflow DAG (batch)
+Output:         Feast online store (Redis) + offline store (S3 Parquet)
+
+2.1 Feature Groups
+Feature Group
+Features
+Window
+Update Freq
+rainfall_features
+rainfall_1h, rainfall_6h, rainfall_24h, rainfall_72h, rainfall_7d, rainfall_anomaly_zscore
+Rolling
+5 minutes
+temperature_features
+temp_max, temp_min, temp_max_7d_avg, temp_deviation_from_normal, wet_bulb_temp, heat_index
+Rolling
+1 hour
+river_features
+river_level_m, level_pct_danger, discharge_m3s, level_24h_change, days_above_warning
+Rolling
+30 minutes
+terrain_features
+dem_elevation, slope_deg, flow_accumulation, twi_score, flood_plain_binary
+Static
+Monthly refresh
+population_features
+pop_density_km2, elderly_fraction, slum_pct, hospital_dist_km, road_access_score
+Static
+Annual refresh
+seasonal_features
+day_of_year_sin, day_of_year_cos, monsoon_phase (0/1/2), month_enc
+Derived
+Daily
+
+2.2 Feature Store Configuration
+# feast/feature_store.yaml
+project: dewaris
+registry: s3://dewaris-feast-registry/registry.db
+provider: aws
+online_store:
+  type: redis
+  connection_string: dewaris-redis.cache.amazonaws.com:6379
+offline_store:
+  type: file  # S3 Parquet via file path
+  s3_endpoint_override: null
+
+# Point-in-time correct joins enabled
+# Feature TTL: online store 6 hours, offline unlimited
+
+Module 3: ML Training Pipeline
+Service Overview
+Service Name:   ml-training-pipeline
+Language:       Python 3.11
+Orchestration:  Airflow DAG (ml_retrain_pipeline)
+Infrastructure: EC2 p3.2xlarge (GPU) for LSTM, m5.4xlarge for XGBoost
+
+3.1 Flood Model — XGBoost Specification
+# XGBoost hyperparameters (tuned via Optuna, 200 trials)
+xgb_params = {
+    "objective": "multi:softprob",
+    "num_class": 4,              # Low, Moderate, High, Extreme
+    "eval_metric": "mlogloss",
+    "n_estimators": 850,
+    "max_depth": 8,
+    "learning_rate": 0.038,
+    "subsample": 0.82,
+    "colsample_bytree": 0.74,
+    "min_child_weight": 7,
+    "gamma": 0.18,
+    "reg_alpha": 0.15,         # L1 regularization
+    "reg_lambda": 1.8,         # L2 regularization
+    "scale_pos_weight": [1, 3, 8, 20],  # class weights for imbalance
+    "tree_method": "hist",
+    "device": "cpu",
+    "random_state": 42
+}
+
+# Training window: 15 years (2009-2024), 700 districts
+# Walk-forward CV: 5 folds, 2-year test windows
+# Target metrics: AUC-ROC >= 0.90 (Extreme class), F1 >= 0.78
+
+3.2 Flood Model — LSTM Specification
+# PyTorch LSTM architecture
+class FloodLSTM(nn.Module):
+    def __init__(self):
+        self.lstm = nn.LSTM(
+            input_size=24,       # feature count
+            hidden_size=128,
+            num_layers=3,
+            dropout=0.25,
+            bidirectional=False,
+            batch_first=True
+        )
+        self.attention = nn.MultiheadAttention(128, num_heads=8)
+        self.fc = nn.Sequential(
+            nn.Linear(128, 64),
+            nn.ReLU(),
+            nn.Dropout(0.2),
+            nn.Linear(64, 4),
+            nn.Softmax(dim=-1)
+        )
+
+    # Input: (batch, 14, 24)  — 14-day lookback, 24 features
+    # Output: (batch, 72, 4)  — 72-hour forecast, 4 risk classes
+
+3.3 Model Validation Protocol
+Validation Step
+Method
+Pass Threshold
+Action on Fail
+Unit metric check
+AUC-ROC on hold-out set
+>= 0.88
+Retrain with adjusted hyperparams
+Backtesting
+Replay 5 historical events
+>= 4/5 events detected 24h advance
+Manual review + data audit
+Calibration check
+Reliability diagram (10 bins)
+Expected calibration error < 0.05
+Apply Platt scaling
+Fairness check
+Performance parity across states
+AUC variance < 0.08 across states
+Add state-specific features
+Latency check
+Inference time (p99)
+< 200ms per district
+Model compression / ONNX export
+Shadow mode
+Parallel with production model
+7-day shadow period
+Promote on no regression
+
+Module 4: Inference API Service
+Service Overview
+Service Name:   inference-api
+Language:       Python 3.11 + FastAPI 0.110
+Deployment:     EKS pods (HPA: 2–20 replicas based on request rate)
+SLA:            P99 latency < 500ms | 99.95% availability
+
+4.1 API Endpoints
+Endpoint
+Method
+Description
+Auth
+Rate Limit
+POST /v1/predict/flood
+POST
+Flood risk prediction for one or many districts
+JWT
+100/min
+POST /v1/predict/heatwave
+POST
+Heatwave risk prediction
+JWT
+100/min
+GET /v1/risk-map/current
+GET
+Full India district risk map (latest)
+API Key
+30/min
+GET /v1/risk-map/forecast
+GET
+72h risk forecast grid
+API Key
+20/min
+GET /v1/explain/{district_id}
+GET
+SHAP explanation for latest prediction
+JWT
+50/min
+GET /v1/scenarios/simulate
+POST
+What-if scenario simulation
+JWT (admin)
+10/min
+GET /v1/health
+GET
+Service health check
+None
+Unlimited
+GET /v1/model/metadata
+GET
+Active model versions and metrics
+JWT
+60/min
+
+4.2 Request/Response Schema — Flood Prediction
+# POST /v1/predict/flood
+# Request:
+{
+  "districts": ["DL001", "BR023", "AS045"],
+  "prediction_window_hours": 72,
+  "include_explanation": true,
+  "include_uncertainty": true
+}
+
+# Response:
+{
+  "predictions": [
+    {
+      "district_id": "BR023",
+      "district_name": "Patna",
+      "state": "Bihar",
+      "timestamp": "2025-07-15T10:00:00Z",
+      "risk_scores": {
+        "24h": {"low": 0.05, "moderate": 0.12, "high": 0.31, "extreme": 0.52},
+        "48h": {"low": 0.08, "moderate": 0.18, "high": 0.38, "extreme": 0.36},
+        "72h": {"low": 0.14, "moderate": 0.28, "high": 0.42, "extreme": 0.16}
+      },
+      "primary_risk_level": "EXTREME",
+      "confidence": 0.82,
+      "time_to_peak_hours": 18,
+      "composite_vulnerability_index": 0.79,
+      "explanation": {
+        "plain_text": "Alert triggered because 3-day rainfall (183mm) is 2.3x above seasonal average and Ganga at 94% of danger mark.",
+        "top_features": [
+          {"feature": "rainfall_72h", "shap_value": 0.38, "actual_value": 183},
+          {"feature": "river_level_pct_danger", "shap_value": 0.29, "actual_value": 0.94}
+        ]
+      }
+    }
+  ],
+  "model_version": "flood-xgb-v2.3.1",
+  "generated_at": "2025-07-15T10:00:31Z"
+}
+
+Module 5: Alert Engine Service
+Service Overview
+Service Name:   alert-engine
+Language:       Python 3.11 + Celery 5.3 + Redis 7.2
+Deployment:     EKS pods (3 Celery workers minimum, HPA to 30)
+SLA:            Tier 1 alert dispatched within 60 seconds of trigger
+
+5.1 Alert Threshold Configuration
+# config/alert_thresholds.yaml
+thresholds:
+  flood:
+    tier_1_extreme:
+      p_extreme_min: 0.75
+      OR_cvi_min: 0.85
+      suppression_window_hours: 4
+    tier_2_high:
+      p_high_min: 0.60
+      OR_cvi_min: 0.65
+      suppression_window_hours: 6
+    tier_3_moderate:
+      p_moderate_min: 0.50
+      suppression_window_hours: 12
+  heatwave:
+    tier_1_extreme:
+      temp_deviation_min_c: 6.0
+      consecutive_days_min: 3
+      suppression_window_hours: 8
+    tier_2_high:
+      temp_deviation_min_c: 4.5
+      consecutive_days_min: 2
+      suppression_window_hours: 12
+
+5.2 Celery Task Flow
+# Task chain for Tier 1 alert dispatch
+chain(
+  validate_alert.s(prediction_id),
+  check_suppression_window.s(),
+  compute_affected_population.s(),
+  generate_sop_document.s(),
+  dispatch_sms_bulk.s(tier=1),
+  dispatch_ivr_calls.s(language='hi'),
+  dispatch_whatsapp.s(),
+  dispatch_umang_push.s(),
+  post_to_ndma_portal.s(),
+  log_audit_trail.s(),
+)().apply_async(
+  countdown=0,
+  priority=10,  # Highest priority queue
+  time_limit=55  # Must complete within 55 seconds
+)
+
+Module 6: Decision Support & Geo-spatial Service
+Service Overview
+Service Name:   decision-support-service
+Language:       Python 3.11 + FastAPI + PostGIS
+Deployment:     EKS pod (4 vCPU, 8GB RAM, 2 replicas)
+Key Libraries:  GeoPandas, Shapely, PuLP (optimization), NetworkX (routing)
+
+6.1 Resource Allocation Optimizer
+# Linear program formulation (PuLP)
+# Objective: minimize sum(unserved_pop[d] * risk_severity[d]) for all districts d
+
+prob = LpProblem('ResourceAllocation', LpMinimize)
+
+# Decision variables: x[r][d] = units of resource r sent to district d
+x = {(r,d): LpVariable(f'x_{r}_{d}', lowBound=0, cat='Integer')
+     for r in resources for d in districts}
+
+# Constraints:
+# 1. Total dispatched <= available inventory per resource type
+# 2. Each district receives >= required minimum if reachable
+# 3. Dispatch only to reachable districts (road graph accessibility)
+# 4. Time window: all dispatch within 4-hour response window
+
+# Output: optimized_plan = [{district, resource_type, quantity, eta, route}]
+
+6.2 Geo-spatial Data Layers
+Layer
+Source
+Format
+Update Frequency
+Use Case
+District boundaries
+Survey of India / Datameet
+GeoJSON / PostGIS
+Annual
+Risk score aggregation
+Road network
+OpenStreetMap India
+PostGIS topology
+Weekly delta
+Routing, accessibility
+Flood plain zones
+NRSC / Bhuvan
+Raster + polygon
+Monthly
+Risk zone overlay
+Relief shelters
+State DMA databases
+Point GeoJSON
+Monthly
+Evacuation routing
+Hospitals
+NHA NHFR database
+Point GeoJSON
+Monthly
+Surge capacity planning
+District warehouses
+NDMA resource DB
+Point GeoJSON
+Real-time
+Resource inventory
+Flood inundation
+Sentinel-1 SAR (post event)
+Raster (GeoTIFF)
+On-demand
+Damage assessment
+Population density
+WorldPop / Census 2021
+Raster (100m)
+Annual
+CVI computation
+
+Module 7: Frontend — Authority Dashboard
+Service Overview
+Service Name:   authority-dashboard
+Framework:      React 18 + TypeScript + Vite
+Mapping:        Deck.gl 8.x + Mapbox GL JS (base tiles)
+Deployment:     S3 + CloudFront CDN (< 50ms global load via edge)
+
+7.1 Dashboard Modules
+Module
+Route
+Key Components
+Data Source
+Live Risk Map
+/map
+Choropleth layer, time slider (24/48/72h), district popup with SHAP
+REST /risk-map/current, WebSocket push
+Alert Center
+/alerts
+Active alert list, tier badges, ACK workflow, dispatch status
+WebSocket + REST /alerts/active
+Decision Support
+/dss
+Resource map, allocation optimizer UI, SOP viewer, road accessibility
+REST /dss/*, POST /scenarios
+Prediction Detail
+/predict/:id
+SHAP waterfall chart, feature timeline, model confidence bands
+REST /explain/:district_id
+Historical Analysis
+/history
+Event timeline, seasonal heatmap, anomaly overlay, trend charts
+REST /history/*
+Model Health
+/model-health
+AUC-ROC trend, drift alerts, feature importance drift, version log
+REST /model/metadata, Evidently API
+Admin
+/admin
+Threshold configuration, recipient management, audit log viewer
+REST /admin/* (JWT admin role)
+
+7.2 Real-Time Updates
+WebSocket connection to inference-api for live risk score updates (5-minute heartbeat)
+Alert WebSocket channel for instant Tier 1/2 alert notification with browser notification API
+Map re-renders only changed districts (delta updates) to minimize re-render cost
+Time slider triggers REST prefetch for 24h, 48h, 72h frames on load
+
+Module 8: ML Monitoring & Drift Detection
+Service Overview
+Service Name:   ml-monitoring-service
+Framework:      Evidently AI 0.4 + Grafana
+Deployment:     ECS Fargate (daily batch reports) + Airflow DAG
+Alerting:       PagerDuty integration for critical drift events
+
+8.1 Monitoring Checks
+Check
+Method
+Frequency
+Alert Threshold
+Action
+Feature data drift
+KS test per feature
+Daily
+KS stat > 0.15 for top-10 SHAP features
+PagerDuty alert + Slack to ML team
+Target drift
+PSI on prediction distribution
+Daily
+PSI > 0.2
+Retrain trigger queued
+Model AUC-ROC
+Recompute on post-event labels
+Post-event + weekly
+< 0.82
+Auto-retrain DAG trigger
+Prediction latency
+P99 latency from APM
+Real-time
+> 500ms sustained 5 min
+PagerDuty page + auto-scale
+Alert false positive rate
+Manual post-event review
+Post-event
+> 25% FP rate in last 30 days
+Threshold recalibration review
+Feature freshness
+Data pipeline lag check
+Every 30 minutes
+Any feature > 2h stale
+Pipeline alert + imputation fallback
+
+8.2 Automated Retraining DAG
+# Airflow DAG: ml_retraining_pipeline
+# Trigger: manual, scheduled (quarterly), or drift alert
+
+dag = DAG('ml_retraining_pipeline', schedule_interval=None)
+
+tasks = [
+  data_pull_task,        # Pull 15yr feature store data
+  data_validation_task,  # Great Expectations suite
+  feature_prep_task,     # Point-in-time join + SMOTE
+  train_xgb_task,        # XGBoost with Optuna HPO
+  train_lstm_task,       # LSTM on GPU instance
+  evaluate_task,         # Walk-forward CV + backtest
+  calibrate_task,        # Platt scaling + reliability diagram
+  register_mlflow_task,  # Register in MLflow staging
+  shadow_deploy_task,    # 7-day shadow mode
+  promote_task,          # Promote to production (manual gate)
+]
+
+2. Database Schema
+
+2.1 Core Tables (TimescaleDB + PostgreSQL)
+-- Weather observations hypertable
+CREATE TABLE weather_observations (
+  id             BIGSERIAL,
+  station_id     VARCHAR(20) NOT NULL,
+  district_code  VARCHAR(10) NOT NULL,
+  state_code     VARCHAR(5)  NOT NULL,
+  observed_at    TIMESTAMPTZ NOT NULL,
+  rainfall_mm    NUMERIC(6,2),
+  temp_max_c     NUMERIC(5,2),
+  temp_min_c     NUMERIC(5,2),
+  humidity_pct   NUMERIC(5,2),
+  wind_speed_kmh NUMERIC(5,2),
+  data_quality   VARCHAR(10) DEFAULT 'OK',
+  source         VARCHAR(30) NOT NULL,
+  imputed        BOOLEAN DEFAULT FALSE,
+  PRIMARY KEY (district_code, observed_at)
+);
+SELECT create_hypertable('weather_observations', 'observed_at');
+SELECT add_compression_policy('weather_observations', INTERVAL '7 days');
+
+-- District risk predictions
+CREATE TABLE risk_predictions (
+  id             BIGSERIAL PRIMARY KEY,
+  district_code  VARCHAR(10) NOT NULL,
+  disaster_type  VARCHAR(20) NOT NULL,
+  predicted_at   TIMESTAMPTZ NOT NULL,
+  forecast_hour  SMALLINT NOT NULL,  -- 24, 48, or 72
+  p_low          NUMERIC(6,4) NOT NULL,
+  p_moderate     NUMERIC(6,4) NOT NULL,
+  p_high         NUMERIC(6,4) NOT NULL,
+  p_extreme      NUMERIC(6,4) NOT NULL,
+  cvi_score      NUMERIC(6,4),
+  model_version  VARCHAR(50) NOT NULL,
+  shap_blob      JSONB,
+  explanation_text TEXT
+);
+CREATE INDEX idx_predictions_district_time ON risk_predictions(district_code, predicted_at DESC);
+
+-- Alert audit log (append-only, immutable)
+CREATE TABLE alert_audit_log (
+  id               BIGSERIAL PRIMARY KEY,
+  alert_uuid       UUID NOT NULL DEFAULT gen_random_uuid(),
+  prediction_id    BIGINT REFERENCES risk_predictions(id),
+  district_code    VARCHAR(10) NOT NULL,
+  alert_tier       SMALLINT NOT NULL,
+  triggered_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  sms_dispatched   INTEGER DEFAULT 0,
+  ivr_dispatched   INTEGER DEFAULT 0,
+  acknowledged_by  VARCHAR(100),
+  acknowledged_at  TIMESTAMPTZ,
+  outcome          VARCHAR(50),  -- CONFIRMED, FALSE_ALARM, UNRESOLVED
+  outcome_notes    TEXT
+);
+-- Row-level security: INSERT only for service account, no UPDATE/DELETE
+
+3. Environment Configuration
+
+3.1 Environment Variables
+Variable
+Description
+Example Value
+Secret?
+IMD_API_KEY
+IMD API authentication key
+imd_prod_xxx
+Yes (Vault)
+CWC_CLIENT_ID
+CWC OAuth2 client ID
+cwc_dewaris_prod
+Yes (Vault)
+CWC_CLIENT_SECRET
+CWC OAuth2 client secret
+cwc_secret_xxx
+Yes (Vault)
+KAFKA_BOOTSTRAP_SERVERS
+MSK broker endpoints
+b-1.dewaris.xxx.kafka.ap-south-1.amazonaws.com:9092
+No
+TIMESCALEDB_URL
+PostgreSQL connection string
+postgresql://user:pass@host:5432/dewaris
+Yes (Vault)
+REDIS_URL
+Feast online store
+rediss://dewaris-redis.cache.amazonaws.com:6380
+Yes (Vault)
+MLFLOW_TRACKING_URI
+MLflow server URL
+http://mlflow.dewaris.internal:5000
+No
+MSG91_AUTH_KEY
+MSG91 SMS auth key
+msg91_prod_xxx
+Yes (Vault)
+TWILIO_ACCOUNT_SID
+Twilio IVR account
+ACxxx
+Yes (Vault)
+MAPBOX_TOKEN
+Mapbox GL JS token
+pk.eyJ1Ixxx
+Yes (Vault)
+JWT_SECRET
+JWT signing key
+32-char random string
+Yes (Vault)
+ENVIRONMENT
+Deployment environment
+production
+No
+LOG_LEVEL
+Logging verbosity
+INFO
+No
+
+3.2 Docker Compose (Development)
+# docker-compose.dev.yml
+version: '3.9'
+services:
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    ports: ['9092:9092']
+    environment:
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+
+  timescaledb:
+    image: timescale/timescaledb-ha:pg15-latest
+    ports: ['5432:5432']
+    environment:
+      POSTGRES_PASSWORD: devpassword
+
+  redis:
+    image: redis:7.2-alpine
+    ports: ['6379:6379']
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.10.0
+    ports: ['5000:5000']
+    command: mlflow server --host 0.0.0.0
+
+  ingestion-service:
+    build: ./services/ingestion
+    depends_on: [kafka, timescaledb]
+    env_file: .env.dev
+
+  inference-api:
+    build: ./services/inference
+    ports: ['8000:8000']
+    depends_on: [timescaledb, redis, mlflow]
+    env_file: .env.dev
+
+4. Testing Strategy
+
+4.1 Test Pyramid
+Level
+Tools
+Coverage Target
+Run Frequency
+Unit tests
+pytest + pytest-mock
+>= 85% code coverage
+Every commit (GitHub Actions)
+Integration tests
+pytest + testcontainers
+All service boundaries
+Every PR
+ML regression tests
+Custom test harness
+AUC-ROC >= 0.88 on hold-out
+Every model build
+API contract tests
+Schemathesis (OpenAPI fuzzing)
+All endpoints
+Every PR
+Load tests
+Locust
+200 concurrent users, < 500ms P99
+Weekly on staging
+Chaos tests
+Chaos Monkey / k6
+Kafka failure, DB failover
+Monthly
+End-to-end tests
+Playwright (frontend)
+Critical alert dispatch flow
+Every deploy to staging
+
+4.2 ML Model Test Cases
+Test: Model predicts High/Extreme for 2018 Kerala flood event with 48h lookahead — MUST PASS
+Test: Model predicts Low risk for 2022 winter (non-monsoon) in Bihar — MUST PASS
+Test: Inference latency for 700 districts batch < 3 seconds — MUST PASS
+Test: SHAP explanation generated for all High/Extreme predictions — MUST PASS
+Test: No prediction confidence > 0.95 (overconfidence check) — WARN if triggered
+Test: Model output probability sums to 1.0 ± 1e-6 — MUST PASS
+
+5. Repository Structure
+
+dewaris/
+├── services/
+│   ├── ingestion/          # Kafka producers, API connectors
+│   ├── feature-engineering/ # Flink jobs, Feast config
+│   ├── inference-api/      # FastAPI + model loading
+│   ├── alert-engine/       # Celery tasks, dispatch logic
+│   ├── decision-support/   # DSS API, routing optimizer
+│   └── ml-monitoring/      # Evidently reports, drift checks
+├── ml/
+│   ├── training/
+│   │   ├── flood/          # XGBoost + LSTM training scripts
+│   │   └── heatwave/       # Heatwave classifier
+│   ├── evaluation/         # Backtesting, walk-forward CV
+│   ├── explainability/     # SHAP computation, template engine
+│   └── scenario/           # What-if simulation engine
+├── data/
+│   ├── schemas/            # Avro schemas, Pydantic models
+│   ├── migrations/         # Alembic DB migrations
+│   └── fixtures/           # Test fixtures, mock data
+├── frontend/
+│   ├── authority-dashboard/ # React + Deck.gl authority portal
+│   └── analyst-dashboard/   # Streamlit internal tool
+├── infra/
+│   ├── terraform/          # AWS infrastructure as code
+│   ├── k8s/                # Kubernetes manifests
+│   └── airflow/            # DAG definitions
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   ├── ml/
+│   └── e2e/
+├── docs/
+│   ├── DEWARIS_Architecture.docx
+│   ├── DEWARIS_TechSpec.docx
+│   └── DEWARIS_Roadmap.docx
+└── docker-compose.dev.yml
+==================================================
